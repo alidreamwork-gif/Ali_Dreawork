@@ -134,6 +134,7 @@ app.post('/api/create-order', (req, res) => {
             exactAmount: exactAmount,
             coins: coins,
             status: 'PENDING',
+            delivered: false,
             createdAt: Date.now(),
             gateway: assignedGateway,
             upiUsed: selectedLargeUpi
@@ -241,11 +242,12 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
 
         if (detectedAmount > 0) {
             for (let [ordId, ordData] of activeOrders.entries()) {
-                if (ordData.status === 'PENDING') {
+                if (ordData.status === 'PENDING' && !ordData.delivered) {
                     if ((now - ordData.createdAt) <= ORDER_VALIDITY_MS) {
                         if (Math.abs(ordData.exactAmount - detectedAmount) < 0.01) {
-                            console.log(`[MATCH FOUND] Order: ${ordId} (UID: ${ordData.uid}) verified with ₹${detectedAmount}`);
                             ordData.status = 'PAID';
+                            ordData.delivered = true;
+                            console.log(`[MATCH FOUND] Order: ${ordId} (UID: ${ordData.uid}) verified with ₹${detectedAmount}`);
                             
                             await deliverCoinsToUser(ordData.uid, ordData.coins, ordId);
                             break;
