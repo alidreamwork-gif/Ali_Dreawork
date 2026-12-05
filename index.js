@@ -25,7 +25,7 @@ let largePaymentIndex = 0;
 
 // सभी प्लान्स की सख्त मैपिंग
 const COIN_PLANS = {
-    // छोटे प्लान्स (4-Step Rotation: 2 BharatPe, 1 Slice, 1 GPay)
+    // छोटे प्लान्स (4-Step Rotation: BharatPe, Slice, BharatPe, GPay)
     151: 11000,
     220: 16100,
     330: 24100,
@@ -120,8 +120,8 @@ app.post('/api/create-order', (req, res) => {
             selectedLargeUpi = LARGE_PAYMENT_UPIS[largePaymentIndex];
             largePaymentIndex = (largePaymentIndex + 1) % LARGE_PAYMENT_UPIS.length;
         } else {
-            // 4-Step Rotation: 2 BharatPe, 1 Slice, 1 GPay
-            const rotationSequence = ['BHARATPE', 'BHARATPE', 'SLICE', 'GPAY'];
+            // 4-Step Rotation: BharatPe, Slice, BharatPe, GPay
+            const rotationSequence = ['BHARATPE', 'SLICE', 'BHARATPE', 'GPAY'];
             assignedGateway = rotationSequence[paymentCounter % rotationSequence.length];
             paymentCounter = (paymentCounter + 1) % rotationSequence.length;
         }
