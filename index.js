@@ -11,7 +11,6 @@ app.use(express.static(path.join(__dirname)));
 
 const SELLER_ID = "4851724";
 const API_KEY = "DUOOa49Jeyu8Zx7AKei6";
-const ORDERS_PIN = process.env.ORDERS_PIN || "726292";
 
 // ==========================================
 // 💡 बड़े प्लान्स के लिए 4 यूपीआई आईडी (2 Paytm और 2 Super Money - 1:1:1:1 रोटेशन)
@@ -54,16 +53,6 @@ function cleanupExpiredOrders(now = Date.now()) {
             activeOrders.delete(ordId);
         }
     }
-}
-
-// ऑर्डर का मौजूदा स्टेटस निकालने का हेल्पर (5 मिनट बाद अपने आप UNSUCCESSFUL)
-function getEffectiveOrderStatus(ordData, now = Date.now()) {
-    if (ordData.status === 'PAID') return 'PAID';
-    if ((now - ordData.createdAt) > ORDER_VALIDITY_MS) {
-        ordData.status = 'UNSUCCESSFUL';
-        return 'UNSUCCESSFUL';
-    }
-    return 'PAYMENT PENDING';
 }
 
 // ==========================================
@@ -326,190 +315,7 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
 app.get('/api/check-order-status', (req, res) => {
     const { orderId } = req.query;
     if (!orderId || !activeOrders.has(orderId)) return res.json({ status: 'NOT_FOUND' });
-    const ordData = activeOrders.get(orderId);
-    const effective = getEffectiveOrderStatus(ordData);
-    return res.json({ status: effective === 'PAYMENT PENDING' ? 'PENDING' : effective });
-});
-
-// 6. PIN-Protected Live Orders Tracker Page (/orders)
-app.get('/orders', (req, res) => {
-    res.send(`
-<!DOCTYPE html>
-<html lang="hi">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Live Orders Tracker</title>
-  <style>
-    body { font-family: sans-serif; background: #f3f4f6; margin: 0; padding: 14px; color: #111827; }
-    .lock-box { max-width: 340px; margin: 60px auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px; text-align: center; box-shadow: 0 4px 12px rgba(0,0,0,0.08); }
-    .lock-box h2 { margin: 0 0 8px 0; font-size: 18px; color: #1e40af; }
-    .lock-box p { margin: 0 0 14px 0; font-size: 12.5px; color: #4b5563; }
-    .lock-box input { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 16px; text-align: center; letter-spacing: 4px; margin-bottom: 10px; }
-    .lock-box button { width: 100%; background: #2563eb; color: #fff; border: none; padding: 10px 14px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 14px; }
-    .err-msg { color: #dc2626; font-size: 12px; margin-top: 8px; min-height: 16px; }
-    #trackerView { display: none; }
-    .top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; flex-wrap: wrap; }
-    h2 { font-size: 18px; color: #1e40af; margin: 0; }
-    .actions { display: flex; gap: 8px; }
-    .btn-refresh { background: #2563eb; color: #fff; border: none; padding: 8px 14px; border-radius: 8px; font-weight: bold; cursor: pointer; }
-    .btn-lock { background: #4b5563; color: #fff; border: none; padding: 8px 12px; border-radius: 8px; font-weight: bold; cursor: pointer; }
-    .order-list { display: flex; flex-direction: column; gap: 8px; }
-    .order-row { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
-    .row-main { display: flex; justify-content: space-between; align-items: center; font-weight: bold; }
-    .row-sub { display: flex; justify-content: space-between; color: #4b5563; font-size: 11.5px; flex-wrap: wrap; gap: 6px; }
-    .badge-pending { color: #d97706; background: #fef3c7; padding: 2px 8px; border-radius: 999px; font-size: 11px; }
-    .badge-paid { color: #059669; background: #d1fae5; padding: 2px 8px; border-radius: 999px; font-size: 11px; }
-    .badge-failed { color: #dc2626; background: #fee2e2; padding: 2px 8px; border-radius: 999px; font-size: 11px; }
-  </style>
-</head>
-<body>
-  <div id="lockView" class="lock-box">
-    <h2>🔒 Orders PIN Lock</h2>
-    <p>ऑर्डर लिस्ट देखने के लिए अपना 6-अंकों का PIN डालें।</p>
-    <input type="password" id="pinInput" maxlength="6" inputmode="numeric" placeholder="••••••" onkeydown="if(event.key==='Enter') unlockOrders()">
-    <button onclick="unlockOrders()">Unlock Orders</button>
-    <div id="pinErr" class="err-msg"></div>
-  </div>
-
-  <div id="trackerView">
-    <div class="top-bar">
-      <h2>📋 Orders List</h2>
-      <div class="actions">
-        <button class="btn-refresh" onclick="loadOrders()">🔄 Refresh</button>
-        <button class="btn-lock" onclick="lockOrders()">🔒 Lock</button>
-      </div>
-    </div>
-    <div id="orderList" class="order-list">Loading...</div>
-  </div>
-
-  <script>
-    let currentPin = sessionStorage.getItem('ordersPin') || '';
-    let pollTimer = null;
-
-    function renderBadge(status) {
-      if (status === 'PAID') return '<span class="badge-paid">PAID</span>';
-      if (status === 'UNSUCCESSFUL') return '<span class="badge-failed">UNSUCCESSFUL</span>';
-      return '<span class="badge-pending">PAYMENT PENDING</span>';
-    }
-
-    function showLock(msg) {
-      clearInterval(pollTimer);
-      document.getElementById('trackerView').style.display = 'none';
-      document.getElementById('lockView').style.display = 'block';
-      document.getElementById('pinErr').innerText = msg || '';
-    }
-
-    function showTracker() {
-      document.getElementById('lockView').style.display = 'none';
-      document.getElementById('trackerView').style.display = 'block';
-      document.getElementById('pinErr').innerText = '';
-      loadOrders();
-      clearInterval(pollTimer);
-      pollTimer = setInterval(loadOrders, 4000);
-    }
-
-    function unlockOrders() {
-      const val = document.getElementById('pinInput').value.trim();
-      if (!val) {
-        document.getElementById('pinErr').innerText = 'कृपया PIN डालें।';
-        return;
-      }
-      currentPin = val;
-      sessionStorage.setItem('ordersPin', currentPin);
-      loadOrders(true);
-    }
-
-    function lockOrders() {
-      currentPin = '';
-      sessionStorage.removeItem('ordersPin');
-      document.getElementById('pinInput').value = '';
-      showLock('');
-    }
-
-    function loadOrders(isManualUnlock = false) {
-      if (!currentPin) {
-        showLock('');
-        return;
-      }
-      fetch('/api/orders-list', {
-        headers: { 'x-orders-pin': currentPin }
-      })
-        .then(r => {
-          if (r.status === 401) {
-            currentPin = '';
-            sessionStorage.removeItem('ordersPin');
-            showLock('गलत PIN! कृपया सही 6-अंकों का PIN डालें।');
-            return null;
-          }
-          return r.json();
-        })
-        .then(data => {
-          if (!data) return;
-          if (isManualUnlock || document.getElementById('trackerView').style.display !== 'block') {
-            showTracker();
-            return;
-          }
-          const box = document.getElementById('orderList');
-          if (!data.orders || data.orders.length === 0) {
-            box.innerHTML = '<div class="order-row">अभी कोई ऑर्डर नहीं बना है।</div>';
-            return;
-          }
-          box.innerHTML = data.orders.map(o => \`
-            <div class="order-row">
-              <div class="row-main">
-                <span>UID: \${o.uid} | ₹\${o.exactAmount} (Plan ₹\${o.baseAmount})</span>
-                \${renderBadge(o.liveStatus)}
-              </div>
-              <div class="row-sub">
-                <span>Order: \${o.orderId}</span>
-                <span>Coins: \${o.coins}</span>
-                <span>Time: \${new Date(o.createdAt).toLocaleString('en-IN')}</span>
-              </div>
-            </div>
-          \`).join('');
-        })
-        .catch(() => {
-          if (isManualUnlock) {
-            document.getElementById('pinErr').innerText = 'सर्वर से कनेक्ट नहीं हो पाया।';
-          }
-        });
-    }
-
-    if (currentPin) {
-      showTracker();
-    } else {
-      showLock('');
-    }
-  </script>
-</body>
-</html>
-    `);
-});
-
-// PIN-Protected ऑर्डर लिस्ट का JSON API
-app.get('/api/orders-list', (req, res) => {
-    const providedPin = req.header('x-orders-pin') || req.query.pin || '';
-    if (providedPin.toString().trim() !== ORDERS_PIN) {
-        return res.status(401).json({ success: false, message: 'Unauthorized' });
-    }
-
-    const now = Date.now();
-    cleanupExpiredOrders(now);
-    const list = [];
-    for (let [ordId, ordData] of activeOrders.entries()) {
-        list.push({
-            orderId: ordId,
-            uid: ordData.uid,
-            baseAmount: ordData.baseAmount,
-            exactAmount: ordData.exactAmount,
-            coins: ordData.coins,
-            createdAt: ordData.createdAt,
-            liveStatus: getEffectiveOrderStatus(ordData, now)
-        });
-    }
-    list.sort((a, b) => b.createdAt - a.createdAt);
-    res.json({ orders: list });
+    return res.json({ status: activeOrders.get(orderId).status });
 });
 
 const PORT = process.env.PORT || 10000;
