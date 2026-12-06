@@ -2,6 +2,7 @@ const express = require('express');
 const axios = require('axios');
 const path = require('path');
 const crypto = require('crypto');
+const fs = require('fs');
 
 const app = express();
 
@@ -12,6 +13,7 @@ app.use(express.static(path.join(__dirname)));
 const SELLER_ID = "4851724";
 const API_KEY = "DUOOa49Jeyu8Zx7AKei6";
 const ORDERS_PIN = process.env.ORDERS_PIN || "726292";
+const ORDERS_FILE = path.join(__dirname, 'orders-history.json');
 
 // ==========================================
 // 💡 बड़े प्लान्स के लिए 4 यूपीआई आईडी (2 Paytm और 2 Super Money - 1:1:1:1 रोटेशन)
@@ -47,20 +49,45 @@ const activeOrders = new Map();
 let paymentCounter = 0;
 const ORDER_VALIDITY_MS = 300 * 1000;
 
-// 5 मिनट से पुराने पेंडिंग ऑर्डर्स हटाने का हेल्पर
-function cleanupExpiredOrders(now = Date.now()) {
-    for (let [ordId, ordData] of activeOrders.entries()) {
-        if ((now - ordData.createdAt) > ORDER_VALIDITY_MS) {
-            activeOrders.delete(ordId);
+// फ़ाइल से पुराने ऑर्डर्स लोड करने का हेल्पर
+function loadOrdersFromFile() {
+    try {
+        if (!fs.existsSync(ORDERS_FILE)) return;
+        const raw = fs.readFileSync(ORDERS_FILE, 'utf8');
+        if (!raw.trim()) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+                if (item && item.orderId) {
+                    activeOrders.set(item.orderId, item);
+                }
+            }
         }
+    } catch (err) {
+        console.error("Failed to load orders history:", err.message);
     }
 }
 
-// ऑर्डर का मौजूदा स्टेटस निकालने का हेल्पर (5 मिनट बाद अपने आप UNSUCCESSFUL)
+// सभी ऑर्डर्स को फ़ाइल में सेव करने का हेल्पर
+function saveOrdersToFile() {
+    try {
+        const arr = Array.from(activeOrders.values());
+        fs.writeFileSync(ORDERS_FILE, JSON.stringify(arr, null, 2), 'utf8');
+    } catch (err) {
+        console.error("Failed to save orders history:", err.message);
+    }
+}
+
+loadOrdersFromFile();
+
+// ऑर्डर का मौजूदा स्टेटस निकालने का हेल्पर (5 मिनट बाद अपने आप UNSUCCESSFUL, डिलीट नहीं होगा)
 function getEffectiveOrderStatus(ordData, now = Date.now()) {
     if (ordData.status === 'PAID') return 'PAID';
     if ((now - ordData.createdAt) > ORDER_VALIDITY_MS) {
-        ordData.status = 'UNSUCCESSFUL';
+        if (ordData.status !== 'UNSUCCESSFUL') {
+            ordData.status = 'UNSUCCESSFUL';
+            saveOrdersToFile();
+        }
         return 'UNSUCCESSFUL';
     }
     return 'PAYMENT PENDING';
@@ -115,7 +142,6 @@ app.post('/api/verify-user', async (req, res) => {
 // 2. Order Create
 app.post('/api/create-order', (req, res) => {
     try {
-        cleanupExpiredOrders();
         const { uid, amount, orderId } = req.body;
         if (!uid || !amount || !orderId) {
             return res.status(400).json({ success: false, message: "Missing required fields" });
@@ -150,6 +176,7 @@ app.post('/api/create-order', (req, res) => {
         const cleanUid = uid.toString().trim();
 
         activeOrders.set(orderId, {
+            orderId: orderId,
             uid: cleanUid,
             baseAmount: baseAmt,
             exactAmount: exactAmount,
@@ -160,6 +187,7 @@ app.post('/api/create-order', (req, res) => {
             gateway: assignedGateway,
             upiUsed: selectedLargeUpi
         });
+        saveOrdersToFile();
 
         console.log(`[ORDER CREATED] ID: ${orderId} | UID: ${cleanUid} | Gateway: ${assignedGateway} | UPI: ${selectedLargeUpi || assignedGateway} | Pay Amount: ₹${exactAmount} | Coins: ${coins}`);
         return res.json({ 
@@ -237,7 +265,6 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
     try {
         console.log("================== PAYMENT WEBHOOK HIT ==================");
         const now = Date.now();
-        cleanupExpiredOrders(now);
         
         const rawMessage = req.body.message || req.body.text || req.body.body || req.body.msg || req.body.key || req.body.content || "";
         const rawTitle = req.body.title || req.body.not_title || "";
@@ -307,6 +334,7 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
             if (matchedOrder) {
                 matchedOrder.ordData.status = 'PAID';
                 matchedOrder.ordData.delivered = true;
+                saveOrdersToFile();
                 console.log(`[MATCH FOUND] Order: ${matchedOrder.ordId} (UID: ${matchedOrder.ordData.uid}) verified with ₹${matchedOrder.matchedAmt}`);
                 
                 await deliverCoinsToUser(matchedOrder.ordData.uid, matchedOrder.ordData.coins, matchedOrder.ordId);
@@ -495,7 +523,6 @@ app.get('/api/orders-list', (req, res) => {
     }
 
     const now = Date.now();
-    cleanupExpiredOrders(now);
     const list = [];
     for (let [ordId, ordData] of activeOrders.entries()) {
         list.push({
