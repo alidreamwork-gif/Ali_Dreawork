@@ -221,10 +221,11 @@ function normalizeFancyText(text) {
     return normalized;
 }
 
-// 4. Unified Webhook (Advanced Flexible Amount Parser + Non-Payment Filter)
+// 4. Unified Webhook (BharatPe + Slice + GPay + SuperMoney + Paytm)
 app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermoney-webhook'], async (req, res) => {
     try {
         console.log("================== PAYMENT WEBHOOK HIT ==================");
+        console.log("Raw Body:", JSON.stringify(req.body));
         const now = Date.now();
         cleanupExpiredOrders(now);
         
@@ -253,6 +254,13 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
         const cleanStr = combinedText.replace(/[,]/g, '');
         const candidateAmounts = [];
 
+        // BharatPe पैटर्न: "Received 1370.04 Rupees From ..." या "₹1370.04" / "Rs. 1370.04"
+        const bharatPeMatch = cleanStr.match(/(?:received|₹|rs\.?)\s*(\d+(?:\.\d{1,2})?)\s*(?:rupees|rs\.?|inr)?/i);
+        if (bharatPeMatch && bharatPeMatch[1]) {
+            const bVal = parseFloat(bharatPeMatch[1]);
+            if (!Number.isNaN(bVal) && bVal > 0) candidateAmounts.push(bVal);
+        }
+
         const decimalMatches = cleanStr.match(/(\d+\.\d{1,2})/g);
         if (decimalMatches && decimalMatches.length > 0) {
             for (const m of decimalMatches) {
@@ -270,7 +278,7 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
         }
 
         if (candidateAmounts.length > 0) {
-            detectedAmount = candidateAmounts[candidateAmounts.length - 1];
+            detectedAmount = candidateAmounts[0];
         }
 
         console.log(`[DETECTED AMOUNT] ₹${detectedAmount}`);
@@ -278,7 +286,6 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
         if (candidateAmounts.length > 0 && isLikelyPayment && !isSettlementOrOffer) {
             let matchedOrder = null;
 
-            // सबसे पहले उन अमाउंट्स को देखें जो किसी एक्टिव पेंडिंग ऑर्डर से मेल खाते हैं
             for (const amt of candidateAmounts) {
                 for (let [ordId, ordData] of activeOrders.entries()) {
                     if (ordData.status === 'PENDING' && !ordData.delivered) {
