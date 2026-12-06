@@ -46,6 +46,15 @@ const activeOrders = new Map();
 let paymentCounter = 0;
 const ORDER_VALIDITY_MS = 300 * 1000;
 
+// 5 मिनट से पुराने पेंडिंग ऑर्डर्स हटाने का हेल्पर
+function cleanupExpiredOrders(now = Date.now()) {
+    for (let [ordId, ordData] of activeOrders.entries()) {
+        if ((now - ordData.createdAt) > ORDER_VALIDITY_MS) {
+            activeOrders.delete(ordId);
+        }
+    }
+}
+
 // ==========================================
 // 💡 Non-Repeating Random Pool (1 से 50 तक बिना रिपीट हुए रैंडम नंबर जनरेटर)
 // ==========================================
@@ -95,6 +104,7 @@ app.post('/api/verify-user', async (req, res) => {
 // 2. Order Create
 app.post('/api/create-order', (req, res) => {
     try {
+        cleanupExpiredOrders();
         const { uid, amount, orderId } = req.body;
         if (!uid || !amount || !orderId) {
             return res.status(400).json({ success: false, message: "Missing required fields" });
@@ -211,10 +221,12 @@ function normalizeFancyText(text) {
     return normalized;
 }
 
-// 4. Unified Webhook (Advanced Flexible Amount Parser)
+// 4. Unified Webhook (Advanced Flexible Amount Parser + Non-Payment Filter)
 app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermoney-webhook'], async (req, res) => {
     try {
         console.log("================== PAYMENT WEBHOOK HIT ==================");
+        const now = Date.now();
+        cleanupExpiredOrders(now);
         
         const rawMessage = req.body.message || req.body.text || req.body.body || req.body.msg || req.body.key || req.body.content || "";
         const rawTitle = req.body.title || req.body.not_title || "";
@@ -225,36 +237,71 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
         console.log("Notification Message:", messageText);
         console.log("Notification Title:", titleText);
 
+        if (messageText.toLowerCase().includes("sensitive notification content hidden")) {
+            console.warn("[WARNING] Phone notification content is hidden! Enable full notification text in phone settings.");
+        }
+
         const combinedText = `${titleText} ${messageText}`;
+        const lowerCombined = combinedText.toLowerCase();
         if (!combinedText.trim()) return res.status(200).json({ status: false });
 
-        let detectedAmount = 0;
-        
-        const cleanStr = combinedText.replace(/[,]/g, '');
-        const matches = cleanStr.match(/(\d+\.\d{1,2})/g);
+        // ऑफ़र / सेटलमेंट / प्रमोशन जैसे नॉन-पेमेंट अलर्ट्स को छांटने के लिए कीवर्ड चेक
+        const isLikelyPayment = /(received|credited|paid|rupees|rs\.?|₹|payment|upi|sent you|collected|txn)/i.test(lowerCombined);
+        const isSettlementOrOffer = /(settlement\s*(initiated|processed|done)|offer|cashback|reward|discount|win\s*upto|loan|kyc)/i.test(lowerCombined);
 
-        if (matches && matches.length > 0) {
-            detectedAmount = parseFloat(matches[matches.length - 1]);
+        let detectedAmount = 0;
+        const cleanStr = combinedText.replace(/[,]/g, '');
+        const candidateAmounts = [];
+
+        const decimalMatches = cleanStr.match(/(\d+\.\d{1,2})/g);
+        if (decimalMatches && decimalMatches.length > 0) {
+            for (const m of decimalMatches) {
+                const val = parseFloat(m);
+                if (!Number.isNaN(val) && val > 0) candidateAmounts.push(val);
+            }
+        }
+
+        if (candidateAmounts.length === 0 && isLikelyPayment) {
+            const intMatches = cleanStr.match(/\b(\d{2,6})\b/g);
+            if (intMatches && intMatches.length > 0) {
+                const val = parseFloat(intMatches[0]);
+                if (!Number.isNaN(val) && val > 0) candidateAmounts.push(val);
+            }
+        }
+
+        if (candidateAmounts.length > 0) {
+            detectedAmount = candidateAmounts[candidateAmounts.length - 1];
         }
 
         console.log(`[DETECTED AMOUNT] ₹${detectedAmount}`);
-        const now = Date.now();
 
-        if (detectedAmount > 0) {
-            for (let [ordId, ordData] of activeOrders.entries()) {
-                if (ordData.status === 'PENDING' && !ordData.delivered) {
-                    if ((now - ordData.createdAt) <= ORDER_VALIDITY_MS) {
-                        if (Math.abs(ordData.exactAmount - detectedAmount) < 0.01) {
-                            ordData.status = 'PAID';
-                            ordData.delivered = true;
-                            console.log(`[MATCH FOUND] Order: ${ordId} (UID: ${ordData.uid}) verified with ₹${detectedAmount}`);
-                            
-                            await deliverCoinsToUser(ordData.uid, ordData.coins, ordId);
-                            break;
+        if (candidateAmounts.length > 0 && isLikelyPayment && !isSettlementOrOffer) {
+            let matchedOrder = null;
+
+            // सबसे पहले उन अमाउंट्स को देखें जो किसी एक्टिव पेंडिंग ऑर्डर से मेल खाते हैं
+            for (const amt of candidateAmounts) {
+                for (let [ordId, ordData] of activeOrders.entries()) {
+                    if (ordData.status === 'PENDING' && !ordData.delivered) {
+                        if ((now - ordData.createdAt) <= ORDER_VALIDITY_MS) {
+                            if (Math.abs(ordData.exactAmount - amt) < 0.01) {
+                                matchedOrder = { ordId, ordData, matchedAmt: amt };
+                                break;
+                            }
                         }
                     }
                 }
+                if (matchedOrder) break;
             }
+
+            if (matchedOrder) {
+                matchedOrder.ordData.status = 'PAID';
+                matchedOrder.ordData.delivered = true;
+                console.log(`[MATCH FOUND] Order: ${matchedOrder.ordId} (UID: ${matchedOrder.ordData.uid}) verified with ₹${matchedOrder.matchedAmt}`);
+                
+                await deliverCoinsToUser(matchedOrder.ordData.uid, matchedOrder.ordData.coins, matchedOrder.ordId);
+            }
+        } else if (isSettlementOrOffer) {
+            console.log("[IGNORED] Non-payment / Offer / Settlement notification skipped.");
         }
 
         return res.status(200).json({ status: true, amount: detectedAmount });
