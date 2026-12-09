@@ -25,7 +25,7 @@ let largePaymentIndex = 0;
 
 // सभी प्लान्स की सख्त मैपिंग
 const COIN_PLANS = {
-    // छोटे प्लान्स (4-Step Rotation: BharatPe, Slice, BharatPe, GPay)
+    // छोटे प्लान्स (2-Step Rotation: 1 Slice, 1 GPay -> 1:1)
     151: 11000,
     220: 16100,
     330: 24100,
@@ -122,7 +122,7 @@ app.post('/api/create-order', (req, res) => {
         const paise = getNextRandomPaise();
         const exactAmount = Number((baseAmt + (paise / 100)).toFixed(2));
 
-        let assignedGateway = 'BHARATPE';
+        let assignedGateway = 'SLICE';
         let selectedLargeUpi = '';
 
         if (baseAmt >= 3000) {
@@ -130,8 +130,8 @@ app.post('/api/create-order', (req, res) => {
             selectedLargeUpi = LARGE_PAYMENT_UPIS[largePaymentIndex];
             largePaymentIndex = (largePaymentIndex + 1) % LARGE_PAYMENT_UPIS.length;
         } else {
-            // 4-Step Rotation: BharatPe, Slice, BharatPe, GPay
-            const rotationSequence = ['BHARATPE', 'SLICE', 'BHARATPE', 'GPAY'];
+            // 2-Step Rotation: Slice and GPay (1:1)
+            const rotationSequence = ['SLICE', 'GPAY'];
             assignedGateway = rotationSequence[paymentCounter % rotationSequence.length];
             paymentCounter = (paymentCounter + 1) % rotationSequence.length;
         }
@@ -221,7 +221,7 @@ function normalizeFancyText(text) {
     return normalized;
 }
 
-// 4. Unified Webhook (BharatPe + Slice + GPay + SuperMoney + Paytm)
+// 4. Unified Webhook (Slice + GPay + SuperMoney + Paytm)
 app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermoney-webhook'], async (req, res) => {
     try {
         console.log("================== PAYMENT WEBHOOK HIT ==================");
@@ -254,11 +254,11 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
         const cleanStr = combinedText.replace(/[,]/g, '');
         const candidateAmounts = [];
 
-        // BharatPe पैटर्न: "Received 1370.04 Rupees From ..." या "₹1370.04" / "Rs. 1370.04"
-        const bharatPeMatch = cleanStr.match(/(?:received|₹|rs\.?)\s*(\d+(?:\.\d{1,2})?)\s*(?:rupees|rs\.?|inr)?/i);
-        if (bharatPeMatch && bharatPeMatch[1]) {
-            const bVal = parseFloat(bharatPeMatch[1]);
-            if (!Number.isNaN(bVal) && bVal > 0) candidateAmounts.push(bVal);
+        // पेमेंट पैटर्न: "Received 1370.04 Rupees From ..." या "₹1370.04" / "Rs. 1370.04"
+        const paymentMatch = cleanStr.match(/(?:received|₹|rs\.?)\s*(\d+(?:\.\d{1,2})?)\s*(?:rupees|rs\.?|inr)?/i);
+        if (paymentMatch && paymentMatch[1]) {
+            const pVal = parseFloat(paymentMatch[1]);
+            if (!Number.isNaN(pVal) && pVal > 0) candidateAmounts.push(pVal);
         }
 
         const decimalMatches = cleanStr.match(/(\d+\.\d{1,2})/g);
