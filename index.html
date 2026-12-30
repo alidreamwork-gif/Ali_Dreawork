@@ -589,9 +589,8 @@
       <div id="payAmt" style="font-size:26px;font-weight:bold;color:#059669;margin:4px 0;">₹0.00</div>
       <div style="font-size:11.5px;color:#dc2626;font-weight:bold;margin-bottom:8px;">(कृपया सटीक पैसे ही पे करें / Pay Exact Amount)</div>
       <img id="qrImg" src="" alt="Payment Barcode" style="width:225px;height:225px;margin:6px auto;display:block;border:1px solid #e5e7eb;border-radius:8px;padding:4px;background:#fff;">
-      <div style="display:flex;gap:8px;margin:8px 0;">
-        <button type="button" onclick="downloadQR()" style="flex:1;background:#1e40af;color:#fff;border:none;padding:10px;border-radius:8px;font-weight:bold;font-size:12.5px;cursor:pointer;">⬇ Download QR</button>
-        <button type="button" onclick="shareQRApp()" style="flex:1;background:#059669;color:#fff;border:none;padding:10px;border-radius:8px;font-weight:bold;font-size:12.5px;cursor:pointer;">📤 Share / Pay</button>
+      <div style="margin:8px 0;">
+        <button type="button" onclick="downloadQR()" style="width:100%;background:#1e40af;color:#fff;border:none;padding:10px;border-radius:8px;font-weight:bold;font-size:13px;cursor:pointer;">⬇ Download QR</button>
       </div>
       <div style="background:#fee2e2;border:1px solid #f87171;padding:6px;border-radius:6px;margin:8px 0;">
         <span style="font-size:11px;color:#991b1b;font-weight:bold;">समय शेष / Time Left: </span>
@@ -653,8 +652,7 @@
       <label style="text-align:left;margin-bottom:3px;font-size:12px;color:#374151;font-weight:bold;">UPI ID:</label>
       <div style="display:flex;gap:6px;margin-bottom:14px;">
         <input type="text" id="superMoneyIdBox" readonly style="background:#f3f4f6;font-weight:bold;text-align:center;color:#374151;" value="">
-        <button type="button" onclick="copySuperMoneyUpi()" style="background:#059669;color:#fff;border:none;padding:0 12px;border-radius:8px;font-weight:bold;cursor:pointer;font-size:12.5px;white-space:nowrap;">Copy UPI</button>
-        <button type="button" onclick="shareSuperMoneyUpi()" style="background:#1e40af;color:#fff;border:none;padding:0 12px;border-radius:8px;font-weight:bold;cursor:pointer;font-size:12.5px;white-space:nowrap;">📤 Share</button>
+        <button type="button" onclick="copySuperMoneyUpi()" style="background:#059669;color:#fff;border:none;padding:0 14px;border-radius:8px;font-weight:bold;cursor:pointer;font-size:13px;white-space:nowrap;">Copy UPI</button>
       </div>
 
       <div style="background:#fee2e2;border:1px solid #f87171;padding:6px;border-radius:6px;margin-bottom:10px;">
@@ -699,8 +697,6 @@
     var pollObj = null;
     var leftTime = 300;
     var backendData = null;
-    var currentSmallUpi = "";
-    var currentSmallUpiIntent = "";
 
     function openAppLinksModal() {
       document.getElementById('appLinksModal').style.display = 'flex';
@@ -852,10 +848,8 @@
       } else if (backendData && backendData.gateway === 'GPAY') {
         selectedUpi = gpayUpi;
       }
-
-      currentSmallUpi = selectedUpi;
+      
       var upi = "upi://pay?pa=" + selectedUpi + "&pn=VASIM%20ALI&am=" + exactPayableAmount + "&cu=INR";
-      currentSmallUpiIntent = upi;
       
       document.getElementById('payAmt').innerText = '₹' + exactPayableAmount.toFixed(2);
       document.getElementById('qrImg').src = "https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=" + encodeURIComponent(upi);
@@ -893,32 +887,6 @@
         });
     }
 
-    function shareQRApp() {
-      var imgUrl = document.getElementById('qrImg').src;
-      var upiLink = currentSmallUpiIntent || ("upi://pay?pa=" + currentSmallUpi + "&pn=VASIM%20ALI&am=" + exactPayableAmount + "&cu=INR");
-
-      if (navigator.share && imgUrl) {
-        fetch(imgUrl)
-          .then(function(resp) { return resp.blob(); })
-          .then(function(blob) {
-            var file = new File([blob], "AliDreamwork_QR.png", { type: blob.type || "image/png" });
-            if (navigator.canShare && navigator.canShare({ files: [file] })) {
-              return navigator.share({
-                title: "Pay ₹" + exactPayableAmount.toFixed(2),
-                text: "Pay ₹" + exactPayableAmount.toFixed(2) + " to " + currentSmallUpi,
-                files: [file]
-              });
-            }
-            window.location.href = upiLink;
-          })
-          .catch(function() {
-            window.location.href = upiLink;
-          });
-      } else {
-        window.location.href = upiLink;
-      }
-    }
-
     function copyAmount() {
       navigator.clipboard.writeText(exactPayableAmount.toFixed(2));
       alert("Exact Amount Copied: ₹" + exactPayableAmount.toFixed(2));
@@ -930,26 +898,6 @@
       copyText.setSelectionRange(0, 99999);
       navigator.clipboard.writeText(copyText.value);
       alert("UPI ID Copied: " + copyText.value);
-    }
-
-    function shareSuperMoneyUpi() {
-      var upiId = (document.getElementById("superMoneyIdBox").value || "").trim();
-      if (!upiId) return;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(upiId).catch(function(){});
-      }
-      var upiPayLink = "upi://pay?pa=" + encodeURIComponent(upiId) + "&pn=VASIM%20ALI&cu=INR";
-      if (navigator.share) {
-        navigator.share({
-          title: "UPI ID: " + upiId,
-          text: "UPI ID: " + upiId + " | Exact Amount: ₹" + exactPayableAmount.toFixed(2),
-          url: upiPayLink
-        }).catch(function() {
-          window.location.href = upiPayLink;
-        });
-      } else {
-        window.location.href = upiPayLink;
-      }
     }
 
     function manualCheckStatus() {
