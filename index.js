@@ -21,9 +21,25 @@ const SUPER_MONEY_UPIS = [
 ];
 let superMoneyIndex = 0;
 
+// छोटे प्लान्स की UPI IDs (Slice हटाया गया)
+const AXIS_UPI = "MAB.037323027700221@AXISBANK";
+const BHARATPE_UPI = "BHARATPE2F0C0A3E6C88752@unitype";
+const GPAY_UPI = "gpay-12208814600@okbizaxis";
+
+// 3:2:1 interleaved rotation (3 Axis, 2 BharatPe, 1 GPay; never 3 Axis in a row)
+const SMALL_GATEWAY_CYCLE = [
+    'AXIS',
+    'BHARATPE',
+    'AXIS',
+    'GPAY',
+    'AXIS',
+    'BHARATPE'
+];
+let smallGatewayIndex = 0;
+
 // सभी प्लान्स की सख्त मैपिंग
 const COIN_PLANS = {
-    // छोटे प्लान्स (BharatPe / GPay - 3:1 रोटेशन)
+    // छोटे प्लान्स (Axis / BharatPe / GPay - 3:2:1 interleaved रोटेशन)
     151: 11000,
     220: 16100,
     330: 24100,
@@ -41,8 +57,8 @@ const COIN_PLANS = {
 };
 
 const activeOrders = new Map();
+const processedRrns = new Set();
 let paiseCounter = 1;
-let paymentCounter = 0;
 const ORDER_VALIDITY_MS = 300 * 1000;
 
 app.get('/', (req, res) => {
@@ -97,7 +113,8 @@ app.post('/api/create-order', (req, res) => {
         paiseCounter = (paiseCounter % 90) + 1;
         const exactAmount = Number((baseAmt + (paise / 100)).toFixed(2));
 
-        let assignedGateway = 'BHARATPE';
+        let assignedGateway = 'AXIS';
+        let selectedSmallUpi = AXIS_UPI;
         let selectedSuperMoneyUpi = '';
 
         if (baseAmt >= 3000) {
@@ -106,8 +123,12 @@ app.post('/api/create-order', (req, res) => {
             selectedSuperMoneyUpi = SUPER_MONEY_UPIS[superMoneyIndex];
             superMoneyIndex = (superMoneyIndex + 1) % SUPER_MONEY_UPIS.length;
         } else {
-            paymentCounter = (paymentCounter + 1) % 4;
-            assignedGateway = paymentCounter === 0 ? 'GPAY' : 'BHARATPE';
+            // 3:2:1 interleaved rotation (3 Axis, 2 BharatPe, 1 GPay)
+            assignedGateway = SMALL_GATEWAY_CYCLE[smallGatewayIndex];
+            smallGatewayIndex = (smallGatewayIndex + 1) % SMALL_GATEWAY_CYCLE.length;
+            if (assignedGateway === 'BHARATPE') selectedSmallUpi = BHARATPE_UPI;
+            else if (assignedGateway === 'GPAY') selectedSmallUpi = GPAY_UPI;
+            else selectedSmallUpi = AXIS_UPI;
         }
 
         const cleanUid = uid.toString().trim();
@@ -120,15 +141,16 @@ app.post('/api/create-order', (req, res) => {
             status: 'PENDING',
             createdAt: Date.now(),
             gateway: assignedGateway,
-            upiUsed: selectedSuperMoneyUpi
+            upiUsed: selectedSuperMoneyUpi || selectedSmallUpi
         });
 
-        console.log(`[ORDER CREATED] ID: ${orderId} | UID: ${cleanUid} | Gateway: ${assignedGateway} | UPI: ${selectedSuperMoneyUpi || 'GPay/BharatPe'} | Pay Amount: ₹${exactAmount} | Coins: ${coins}`);
+        console.log(`[ORDER CREATED] ID: ${orderId} | UID: ${cleanUid} | Gateway: ${assignedGateway} | UPI: ${selectedSuperMoneyUpi || selectedSmallUpi} | Pay Amount: ₹${exactAmount} | Coins: ${coins}`);
         return res.json({ 
             success: true, 
             orderId: orderId, 
             exactAmount: exactAmount, 
             gateway: assignedGateway,
+            smallUpi: selectedSmallUpi,
             superMoneyUpi: selectedSuperMoneyUpi || SUPER_MONEY_UPIS[0]
         });
     } catch (error) {
@@ -164,30 +186,55 @@ async function deliverCoinsToUser(uid, coins, orderId) {
     }
 }
 
-// 4. Unified Webhook
-app.post(['/api/sms-webhook', '/api/payment-webhook', '/api/supermoney-webhook'], async (req, res) => {
+// 4. Unified Webhook (includes MacroDroid /webhook)
+app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermoney-webhook'], async (req, res) => {
     try {
         console.log("================== PAYMENT WEBHOOK HIT ==================");
         
-        const messageText = req.body.message || req.body.text || req.body.body || req.body.msg || req.body.key || req.body.content || "";
-        const titleText = req.body.title || req.body.not_title || "";
+        const senderText = String(req.body.sender || req.body.from || req.body.number || req.body.address || "");
+        const messageText = String(req.body.message || req.body.text || req.body.body || req.body.msg || req.body.key || req.body.content || "");
+        const titleText = String(req.body.title || req.body.not_title || "");
 
+        console.log("Sender:", senderText);
         console.log("Notification Message:", messageText);
         console.log("Notification Title:", titleText);
 
-        const combinedText = `${titleText} ${messageText}`;
-        if (!combinedText.trim()) return res.status(200).json({ status: false });
+        const combinedText = `${senderText} ${titleText} ${messageText}`.trim();
+        if (!combinedText) return res.status(200).json({ status: false, reason: "empty" });
+
+        // Ignore OTP / debit / failed / refund messages
+        if (/\b(otp|debit|debited|withdrawn|declined|failed|refund|reversal|statement)\b/i.test(combinedText)) {
+            console.log("[IGNORED] Non-credit / OTP / debit SMS");
+            return res.status(200).json({ status: false, ignored: true });
+        }
+
+        // Only allow credit/payment signals (WLITXN / Worldline / BQR-UPI / BharatPe / GPay / received / credited)
+        const isAllowedSource = /(wlitxn|worldline|bqr-upi|bharatpe|unitype|axisbank|superyes|okbizaxis)/i.test(combinedText);
+        const isCreditText = /\b(received|credited)\b/i.test(messageText);
+        if (!isAllowedSource && !isCreditText) {
+            console.log("[IGNORED] Unrecognized SMS source/content");
+            return res.status(200).json({ status: false, ignored: true });
+        }
+
+        // Duplicate RRN protection
+        const rrnMatch = messageText.match(/RRN#?\s*([A-Za-z0-9]+)/i);
+        const rrn = rrnMatch ? rrnMatch[1] : null;
+        if (rrn && processedRrns.has(rrn)) {
+            console.log(`[DUPLICATE IGNORED] RRN: ${rrn}`);
+            return res.status(200).json({ status: true, duplicate: true, rrn });
+        }
 
         let detectedAmount = 0;
-        const amtMatch = combinedText.match(/(?:[₹]|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)/i) 
-                      || combinedText.match(/(?:Received\s*)?([\d,]+(?:\.\d{1,2})?)\s*(?:Rupees|Rs|INR)/i);
+        const amtMatch = messageText.match(/(?:[₹]|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)/i) 
+                      || messageText.match(/(?:Received\s*)?([\d,]+(?:\.\d{1,2})?)\s*(?:Rupees|Rs|INR)/i);
                       
         if (amtMatch) {
             detectedAmount = parseFloat(amtMatch[1].replace(/,/g, ''));
         }
 
-        console.log(`[DETECTED AMOUNT] ₹${detectedAmount}`);
+        console.log(`[DETECTED AMOUNT] ₹${detectedAmount}${rrn ? ` | RRN: ${rrn}` : ''}`);
         const now = Date.now();
+        let matched = false;
 
         if (detectedAmount > 0) {
             for (let [ordId, ordData] of activeOrders.entries()) {
@@ -196,6 +243,9 @@ app.post(['/api/sms-webhook', '/api/payment-webhook', '/api/supermoney-webhook']
                         if (Math.abs(ordData.exactAmount - detectedAmount) < 0.001) {
                             console.log(`[MATCH FOUND] Order: ${ordId} (UID: ${ordData.uid}) verified with ₹${detectedAmount}`);
                             ordData.status = 'PAID';
+                            ordData.rrn = rrn || null;
+                            if (rrn) processedRrns.add(rrn);
+                            matched = true;
                             
                             await deliverCoinsToUser(ordData.uid, ordData.coins, ordId);
                             break;
@@ -205,7 +255,7 @@ app.post(['/api/sms-webhook', '/api/payment-webhook', '/api/supermoney-webhook']
             }
         }
 
-        return res.status(200).json({ status: true, amount: detectedAmount });
+        return res.status(200).json({ status: true, matched, amount: detectedAmount, rrn });
     } catch (err) {
         console.error("Webhook processing error:", err);
         return res.status(500).json({ status: false });
