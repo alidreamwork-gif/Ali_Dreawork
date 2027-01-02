@@ -24,20 +24,20 @@ const LARGE_PAYMENT_UPIS = [
 let largePaymentIndex = 0;
 
 // ==========================================
-// 💡 छोटे प्लान्स के लिए 3 UPI IDs (Axis, BharatPe, GPay - 3:2:1 interleaved रोटेशन)
+// 💡 छोटे प्लान्स के लिए 3 UPI IDs (Axis, Slice, GPay)
+// क्रम: AXIS -> SLICE -> AXIS -> GPAY -> AXIS (3 Axis, 1 Slice, 1 GPay)
 // ==========================================
 const SMALL_PAYMENT_UPIS = {
     AXIS: "MAB.037323027700221@AXISBANK",
-    slice: "s4345806770371644@slc",
+    SLICE: "s4345806770371644@slc",
     GPAY: "gpay-12208814600@okbizaxis"
 };
-// 6-step cycle: 3 Axis, 2 BharatPe, 1 GPay (never 3 Axis in a row)
-const SMALL_GATEWAY_CYCLE = ['AXIS', 'slice', 'AXIS', 'GPAY', 'AXIS'];
+const SMALL_GATEWAY_CYCLE = ['AXIS', 'SLICE', 'AXIS', 'GPAY', 'AXIS'];
 let smallGatewayIndex = 0;
 
 // सभी प्लान्स की सख्त मैपिंग
 const COIN_PLANS = {
-    // छोटे प्लान्स (Axis / BharatPe / GPay - 3:2:1 interleaved रोटेशन)
+    // छोटे प्लान्स (Axis / Slice / GPay)
     151: 11000,
     220: 16100,
     330: 24100,
@@ -58,10 +58,11 @@ const activeOrders = new Map();
 const processedRrns = new Set();
 const ORDER_VALIDITY_MS = 300 * 1000;
 
-// 5 मिनट से पुराने पेंडिंग ऑर्डर्स हटाने का हेल्पर
+// 5 मिनट से पुराने पेंडिंग ऑर्डर्स हटाने का हेल्पर (PAID ऑर्डर्स को 15 मिनट तक polling के लिए रखें)
 function cleanupExpiredOrders(now = Date.now()) {
     for (let [ordId, ordData] of activeOrders.entries()) {
-        if ((now - ordData.createdAt) > ORDER_VALIDITY_MS) {
+        const maxAge = ordData.status === 'PAID' ? (15 * 60 * 1000) : ORDER_VALIDITY_MS;
+        if ((now - ordData.createdAt) > maxAge) {
             activeOrders.delete(ordId);
         }
     }
@@ -143,10 +144,9 @@ app.post('/api/create-order', (req, res) => {
             selectedLargeUpi = LARGE_PAYMENT_UPIS[largePaymentIndex];
             largePaymentIndex = (largePaymentIndex + 1) % LARGE_PAYMENT_UPIS.length;
         } else {
-            // 3:2:1 interleaved rotation (3 Axis, 2 BharatPe, 1 GPay)
             assignedGateway = SMALL_GATEWAY_CYCLE[smallGatewayIndex];
             smallGatewayIndex = (smallGatewayIndex + 1) % SMALL_GATEWAY_CYCLE.length;
-            selectedSmallUpi = SMALL_PAYMENT_UPIS[assignedGateway];
+            selectedSmallUpi = SMALL_PAYMENT_UPIS[assignedGateway] || SMALL_PAYMENT_UPIS.AXIS;
         }
 
         const cleanUid = uid.toString().trim();
@@ -199,7 +199,9 @@ async function deliverCoinsToUser(uid, coins, orderId, retries = 3) {
                 headers: { 'Content-Type': 'application/json' }
             });
             console.log("Coins Delivered Successfully:", response.data);
-            return response.data;
+            const data = response.data || {};
+            const ok = data.code === 200 || data.status === 200 || data.success === true;
+            return { ok, data };
         } catch (error) {
             const errData = error.response ? error.response.data : error.message;
             console.error(`Coin delivery attempt ${attempt} failed:`, errData);
@@ -211,7 +213,7 @@ async function deliverCoinsToUser(uid, coins, orderId, retries = 3) {
                 console.log(`Retrying delivery in 2 seconds (Attempt ${attempt + 1}/${retries})...`);
                 await new Promise(resolve => setTimeout(resolve, 2000));
             } else {
-                return error.response ? error.response.data : { status: 400, message: "Delivery failed" };
+                return { ok: false, data: errData };
             }
         }
     }
@@ -235,7 +237,7 @@ function normalizeFancyText(text) {
     return normalized;
 }
 
-// 4. Unified Webhook (WLITXN SMS + Axis + BharatPe + GPay + SuperMoney + Paytm)
+// 4. Unified Webhook (WLITXN SMS + Axis + Slice + GPay + SuperMoney + Paytm)
 app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermoney-webhook'], async (req, res) => {
     try {
         console.log("================== PAYMENT WEBHOOK HIT ==================");
@@ -271,7 +273,7 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
 
         // ऑफ़र / सेटलमेंट / प्रमोशन जैसे नॉन-पेमेंट अलर्ट्स को छांटने के लिए कीवर्ड चेक
         const isSettlementOrOffer = /(settlement\s*(initiated|processed|done)|offer|cashback|reward|discount|win\s*upto|loan|kyc)/i.test(lowerCombined);
-        const isPaymentReceived = /(received|credited|paid|sent you|collected|bqr-upi|wlitxn|worldline)/i.test(lowerCombined);
+        const isPaymentReceived = /(received|credited|paid|sent you|collected|bqr-upi|wlitxn|worldline|@slc|slice)/i.test(lowerCombined);
         const isLikelyPayment = isPaymentReceived || /(rupees|rs\.?|₹|payment|upi|txn)/i.test(lowerCombined);
 
         if (isSettlementOrOffer || !isPaymentReceived) {
@@ -291,7 +293,6 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
         const cleanStr = combinedText.replace(/[,]/g, '');
         const candidateAmounts = [];
 
-        // पेमेंट पैटर्न: "Rs. 151.01 received" या "Received 1370.04 Rupees From ..." या "₹1370.04"
         const paymentMatch = cleanStr.match(/(?:rs\.?|inr|₹)\s*(\d+(?:\.\d{1,2})?)\s*(?:received|credited|paid)?/i)
             || cleanStr.match(/(?:received|credited)\s*(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d{1,2})?)/i);
         if (paymentMatch && paymentMatch[1]) {
@@ -338,13 +339,15 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
             }
 
             if (matchedOrder) {
+                console.log(`[MATCH FOUND] Order: ${matchedOrder.ordId} (UID: ${matchedOrder.ordData.uid}) verified with ₹${matchedOrder.matchedAmt}`);
+                const deliveryResult = await deliverCoinsToUser(matchedOrder.ordData.uid, matchedOrder.ordData.coins, matchedOrder.ordId);
+
                 matchedOrder.ordData.status = 'PAID';
                 matchedOrder.ordData.delivered = true;
+                matchedOrder.ordData.deliveredOk = Boolean(deliveryResult && deliveryResult.ok);
+                matchedOrder.ordData.paidAt = Date.now();
                 matchedOrder.ordData.rrn = rrn || null;
                 if (rrn) processedRrns.add(rrn);
-                console.log(`[MATCH FOUND] Order: ${matchedOrder.ordId} (UID: ${matchedOrder.ordData.uid}) verified with ₹${matchedOrder.matchedAmt}`);
-                
-                await deliverCoinsToUser(matchedOrder.ordData.uid, matchedOrder.ordData.coins, matchedOrder.ordId);
             }
         }
 
@@ -359,7 +362,8 @@ app.post(['/webhook', '/api/sms-webhook', '/api/payment-webhook', '/api/supermon
 app.get('/api/check-order-status', (req, res) => {
     const { orderId } = req.query;
     if (!orderId || !activeOrders.has(orderId)) return res.json({ status: 'NOT_FOUND' });
-    return res.json({ status: activeOrders.get(orderId).status });
+    const ord = activeOrders.get(orderId);
+    return res.json({ status: ord.status, delivered: ord.delivered, deliveredOk: ord.deliveredOk });
 });
 
 const PORT = process.env.PORT || 10000;
