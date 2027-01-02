@@ -809,14 +809,13 @@
       startPolling();
     }
 
-    // 3:2:1 interleaved rotation (Axis 3, BharatPe 2, GPay 1; never 3 Axis in a row)
+    // 3:1:1 interleaved rotation (Axis 3, Slice 1, GPay 1; never 3 Axis in a row)
     var smallUpiCycle = [
       "MAB.037323027700221@AXISBANK",
-      "BHARATPE2F0C0A3E6C88752@unitype",
+      "s4345806770371644@slc",
       "MAB.037323027700221@AXISBANK",
       "gpay-12208814600@okbizaxis",
-      "MAB.037323027700221@AXISBANK",
-      "BHARATPE2F0C0A3E6C88752@unitype"
+      "MAB.037323027700221@AXISBANK"
     ];
 
     function getNextSmallUpi() {
@@ -843,8 +842,8 @@
         selectedUpi = backendData.smallUpi;
       } else if (backendData && backendData.gateway === 'AXIS') {
         selectedUpi = axisUpi;
-      } else if (backendData && backendData.gateway === 'BHARATPE') {
-        selectedUpi = bharatPeUpi;
+      } else if (backendData && backendData.gateway === 'SLICE') {
+        selectedUpi = sliceUpi;
       } else if (backendData && backendData.gateway === 'GPAY') {
         selectedUpi = gpayUpi;
       }
@@ -900,11 +899,17 @@
       alert("UPI ID Copied: " + copyText.value);
     }
 
+    function isOrderPaidAndDelivered(d) {
+      if (!d || d.status !== 'PAID') return false;
+      if (typeof d.deliveredOk === 'boolean') return d.deliveredOk;
+      return true;
+    }
+
     function manualCheckStatus() {
       fetch('/api/check-order-status?orderId=' + orderId)
         .then(function(r){ return r.json(); })
         .then(function(d){
-          if (d && d.status === 'PAID') {
+          if (isOrderPaidAndDelivered(d)) {
             hideAllModals();
             var successHtml = `<p style="color:#059669;font-weight:bold;">🎉 Payment Verified & Coins Delivered!</p><p>बधाई हो! आपका पेमेंट वेरिफ़ाई हो गया है और कॉइन्स सफलतापूर्वक आपकी आईडी में भेज दिए गए हैं।</p>`;
             showCompletionModal('Success / सफल', successHtml, '#059669', '🎉', false);
@@ -945,7 +950,7 @@
         fetch('/api/check-order-status?orderId=' + orderId)
           .then(function(r){ return r.json(); })
           .then(function(d){
-            if (d && d.status === 'PAID') {
+            if (isOrderPaidAndDelivered(d)) {
               hideAllModals();
               var successHtml = `<p style="color:#059669;font-weight:bold;">🎉 Payment Verified & Coins Delivered!</p><p>बधाई हो! आपका पेमेंट वेरिफ़ाई हो गया है और कॉइन्स सफलतापूर्वक आपकी आईडी में भेज दिए गए हैं।</p>`;
               showCompletionModal('Success / सफल', successHtml, '#059669', '🎉', false);
