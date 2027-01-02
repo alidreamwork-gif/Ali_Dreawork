@@ -28,11 +28,11 @@ let largePaymentIndex = 0;
 // ==========================================
 const SMALL_PAYMENT_UPIS = {
     AXIS: "MAB.037323027700221@AXISBANK",
-    BHARATPE: "BHARATPE2F0C0A3E6C88752@unitype",
+    slice: "s4345806770371644@slc",
     GPAY: "gpay-12208814600@okbizaxis"
 };
 // 6-step cycle: 3 Axis, 2 BharatPe, 1 GPay (never 3 Axis in a row)
-const SMALL_GATEWAY_CYCLE = ['AXIS', 'BHARATPE', 'AXIS', 'GPAY', 'AXIS', 'BHARATPE'];
+const SMALL_GATEWAY_CYCLE = ['AXIS', 'slice', 'AXIS', 'GPAY', 'AXIS'];
 let smallGatewayIndex = 0;
 
 // सभी प्लान्स की सख्त मैपिंग
